@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DeepSeek Chat Exporter (Markdown & PDF & PNG - English improved version)
 // @namespace    https://github.com/endolith/DeepSeek-Chat-Exporter
-// @version      1.9.2
+// @version      1.9.3
 // @description  Export DeepSeek chat history to Markdown, PDF and PNG formats
 // @author       HSyuf/Blueberrycongee/endolith
 // @license      MIT
@@ -595,38 +595,47 @@
    * to get the original markdown before it's rendered to HTML.
    */
   function extractThinkingChain(node, silent) {
-      // DeepSeek splits the thinking chain into one markdown block per reasoning segment:
-      // the model thinks, searches, reads the results, thinks again, and so on. Each segment
-      // is rendered as its own div.ds-markdown inside the thinking container, so reading only
-      // the first one drops every segment after the first web search (most of the reasoning).
-      const markdownEls = node.querySelectorAll('div.ds-markdown');
+      // DeepSeek renders one .ds-think-content container per reasoning segment: the model
+      // thinks, searches, reads the results, thinks again, and so on. Both the container and
+      // the markdown block are singular per segment, so reading a single container (as this
+      // used to) drops every segment after the first web search.
+      const containers = node.matches(config.thinkingChainSelector)
+          ? [node]
+          : Array.from(node.querySelectorAll(config.thinkingChainSelector));
+      if (!containers.length) return null;
       const segments = [];
-      for (const el of markdownEls) {
-          const segmentFiber = navigateFiberPathFromElement(el, config.thinkingContentPath);
-          const segmentContent = segmentFiber && segmentFiber.memoizedProps && segmentFiber.memoizedProps.content;
-          if (typeof segmentContent === 'string' && segmentContent.trim()) {
-              segments.push(closeUnclosedFencedCodeBlocks(segmentContent));
+
+      const collectSegment = (element) => {
+          const fiber = navigateFiberPathFromElement(element, config.thinkingContentPath);
+          const content = fiber && fiber.memoizedProps && fiber.memoizedProps.content;
+          if (typeof content !== 'string' || !content.trim()) return false;
+          // Trim trailing whitespace only: leading indentation is significant (indented code)
+          segments.push(closeUnclosedFencedCodeBlocks(content).replace(/\s+$/, ''));
+          return true;
+      };
+
+      for (const container of containers) {
+          let found = false;
+          for (const markdownEl of container.querySelectorAll('div.ds-markdown')) {
+              if (collectSegment(markdownEl)) found = true;
           }
+          // Fallback for a container whose markdown block does not expose the fiber path
+          if (!found) collectSegment(container);
       }
 
       if (!segments.length) {
-          // Fallback for single-block layouts (and for a changed DOM shape)
-          const navFiber = navigateFiberPathFromElement(node, config.thinkingContentPath);
-          const content = navFiber && navFiber.memoizedProps && navFiber.memoizedProps.content;
-          if (!content) {
-              if (!silent) {
-                  console.error('THINKING CHAIN BROKEN: Could not find memoizedProps.content at configured path');
-                  console.error('Please update config.thinkingContentPath using the BREAK_FIX_GUIDE.md');
-                  alertExportFailed('Could not read the thinking chain from the page (see console for details).');
-              }
-              return null;
+          if (!silent) {
+              console.error('THINKING CHAIN BROKEN: Could not find memoizedProps.content at configured path');
+              console.error('Please update config.thinkingContentPath using the BREAK_FIX_GUIDE.md');
+              alertExportFailed('Could not read the thinking chain from the page (see console for details).');
           }
-          segments.push(closeUnclosedFencedCodeBlocks(content));
+          return null;
       }
 
       const content = segments.join('\n\n');
       return `### ${config.thoughtsHeader}\n\n> ${content.split('\n').join('\n> ')}`;
   }
+
 
   /**
    * Extracts the final answer content from React fiber's memoizedProps
@@ -684,11 +693,8 @@
       const searchHint = extractSearchOrThinking(node);
       if (searchHint) output += `${searchHint}\n\n`;
 
-      const thinkingChainNode = node.querySelector(config.thinkingChainSelector);
-      if (thinkingChainNode) {
-          const thinkingChain = extractThinkingChain(thinkingChainNode, silent);
-          if (thinkingChain) output += `${thinkingChain}\n\n`;
-      }
+      const thinkingChain = extractThinkingChain(node, silent);
+      if (thinkingChain) output += `${thinkingChain}\n\n`;
 
       const finalAnswer = extractFinalAnswer(node, silent);
       if (finalAnswer) output += `${finalAnswer}\n\n`;
@@ -1093,28 +1099,32 @@
           const maxToCheck = Math.min(2, aiBlocks.length);
           for (let i = 0; i < maxToCheck; i++) {
               const ai = aiBlocks[i];
-              const thinkingNode = ai.querySelector(config.thinkingChainSelector);
-              const thinkingNodesCount = ai.querySelectorAll(config.thinkingChainSelector).length;
-              const markdownEls = thinkingNode ? thinkingNode.querySelectorAll('div.ds-markdown') : [];
+              const thinkingNodes = ai.querySelectorAll(config.thinkingChainSelector);
+              const thinkingNodesCount = thinkingNodes.length;
+              let markdownBlockCount = 0;
               let ok = false;
               let preview = null;
               let segments = 0;
               let totalChars = 0;
-              for (const el of markdownEls) {
-                  const segmentFiber = navigateFiberPathFromElement(el, config.thinkingContentPath);
-                  const segmentContent = segmentFiber && segmentFiber.memoizedProps && segmentFiber.memoizedProps.content;
-                  if (typeof segmentContent !== 'string' || !segmentContent.trim()) continue;
-                  segments++;
-                  totalChars += segmentContent.length;
-                  if (!preview) preview = segmentContent.slice(0, 80);
+              for (const thinkingNode of thinkingNodes) {
+                  for (const el of thinkingNode.querySelectorAll('div.ds-markdown')) {
+                      markdownBlockCount++;
+                      const segmentFiber = navigateFiberPathFromElement(el, config.thinkingContentPath);
+                      const segmentContent = segmentFiber && segmentFiber.memoizedProps && segmentFiber.memoizedProps.content;
+                      if (typeof segmentContent !== 'string' || !segmentContent.trim()) continue;
+                      segments++;
+                      totalChars += segmentContent.length;
+                      if (!preview) preview = segmentContent.slice(0, 80);
+                  }
               }
               if (!segments) {
                   // Same fallback as the exporter: container-level lookup when no block yields content
-                  const navFiber = navigateFiberPathFromElement(thinkingNode || ai, config.thinkingContentPath);
-                  if (navFiber && navFiber.memoizedProps && typeof navFiber.memoizedProps.content === 'string' && navFiber.memoizedProps.content.trim()) {
+                  const fallbackFiber = navigateFiberPathFromElement(ai, config.thinkingContentPath);
+                  const fallbackContent = fallbackFiber && fallbackFiber.memoizedProps && fallbackFiber.memoizedProps.content;
+                  if (typeof fallbackContent === 'string' && fallbackContent.trim()) {
                       segments = 1;
-                      totalChars = navFiber.memoizedProps.content.length;
-                      preview = navFiber.memoizedProps.content.slice(0, 80);
+                      totalChars = fallbackContent.length;
+                      preview = fallbackContent.slice(0, 80);
                   }
               }
               ok = segments > 0;
@@ -1122,9 +1132,8 @@
                   [
                       `AI[${i}]`,
                       `thinkingChainSelector=${config.thinkingChainSelector}`,
-                      `thinkingNodeFound=${!!thinkingNode}`,
                       `thinkingNodesInAI=${thinkingNodesCount}`,
-                      `thinkingMarkdownBlocks=${markdownEls.length}`,
+                      `thinkingMarkdownBlocks=${markdownBlockCount}`,
                       `thinkingSegments=${segments}`,
                       `thinkingChars=${totalChars}`,
                       `memoizedProps.content@pathFound=${ok}`,
