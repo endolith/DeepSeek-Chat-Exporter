@@ -1106,25 +1106,26 @@
               let preview = null;
               let segments = 0;
               let totalChars = 0;
+              const noteSegment = (text) => {
+                  segments++;
+                  totalChars += text.length;
+                  if (!preview) preview = text.slice(0, 80);
+              };
               for (const thinkingNode of thinkingNodes) {
+                  let perContainer = 0;
                   for (const el of thinkingNode.querySelectorAll('div.ds-markdown')) {
                       markdownBlockCount++;
                       const segmentFiber = navigateFiberPathFromElement(el, config.thinkingContentPath);
                       const segmentContent = segmentFiber && segmentFiber.memoizedProps && segmentFiber.memoizedProps.content;
                       if (typeof segmentContent !== 'string' || !segmentContent.trim()) continue;
-                      segments++;
-                      totalChars += segmentContent.length;
-                      if (!preview) preview = segmentContent.slice(0, 80);
+                      perContainer++;
+                      noteSegment(segmentContent);
                   }
-              }
-              if (!segments) {
-                  // Same fallback as the exporter: container-level lookup when no block yields content
-                  const fallbackFiber = navigateFiberPathFromElement(ai, config.thinkingContentPath);
-                  const fallbackContent = fallbackFiber && fallbackFiber.memoizedProps && fallbackFiber.memoizedProps.content;
-                  if (typeof fallbackContent === 'string' && fallbackContent.trim()) {
-                      segments = 1;
-                      totalChars = fallbackContent.length;
-                      preview = fallbackContent.slice(0, 80);
+                  // Same per-container fallback the exporter uses
+                  if (!perContainer) {
+                      const fallbackFiber = navigateFiberPathFromElement(thinkingNode, config.thinkingContentPath);
+                      const fallbackContent = fallbackFiber && fallbackFiber.memoizedProps && fallbackFiber.memoizedProps.content;
+                      if (typeof fallbackContent === 'string' && fallbackContent.trim()) noteSegment(fallbackContent);
                   }
               }
               ok = segments > 0;
