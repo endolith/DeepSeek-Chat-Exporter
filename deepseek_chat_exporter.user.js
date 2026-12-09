@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DeepSeek Chat Exporter (Markdown & PDF & PNG - English improved version)
 // @namespace    https://github.com/endolith/DeepSeek-Chat-Exporter
-// @version      1.9.1
+// @version      1.9.3
 // @description  Export DeepSeek chat history to Markdown, PDF and PNG formats
 // @author       HSyuf/Blueberrycongee/endolith
 // @license      MIT
@@ -595,12 +595,35 @@
    * to get the original markdown before it's rendered to HTML.
    */
   function extractThinkingChain(node, silent) {
-      // Prefer the inner ds-markdown within the thinking container as the base
-      const markdownEl = node.querySelector('div.ds-markdown');
-      const baseEl = markdownEl || node;
+      // DeepSeek renders one .ds-think-content container per reasoning segment: the model
+      // thinks, searches, reads the results, thinks again, and so on. Both the container and
+      // the markdown block are singular per segment, so reading a single container (as this
+      // used to) drops every segment after the first web search.
+      const containers = node.matches(config.thinkingChainSelector)
+          ? [node]
+          : Array.from(node.querySelectorAll(config.thinkingChainSelector));
+      if (!containers.length) return null;
+      const segments = [];
 
-      const navFiber = navigateFiberPathFromElement(baseEl, config.thinkingContentPath);
-      if (!navFiber || !navFiber.memoizedProps || !navFiber.memoizedProps.content) {
+      const collectSegment = (element) => {
+          const fiber = navigateFiberPathFromElement(element, config.thinkingContentPath);
+          const content = fiber && fiber.memoizedProps && fiber.memoizedProps.content;
+          if (typeof content !== 'string' || !content.trim()) return false;
+          // Trim trailing whitespace only: leading indentation is significant (indented code)
+          segments.push(closeUnclosedFencedCodeBlocks(content).replace(/\s+$/, ''));
+          return true;
+      };
+
+      for (const container of containers) {
+          let found = false;
+          for (const markdownEl of container.querySelectorAll('div.ds-markdown')) {
+              if (collectSegment(markdownEl)) found = true;
+          }
+          // Fallback for a container whose markdown block does not expose the fiber path
+          if (!found) collectSegment(container);
+      }
+
+      if (!segments.length) {
           if (!silent) {
               console.error('THINKING CHAIN BROKEN: Could not find memoizedProps.content at configured path');
               console.error('Please update config.thinkingContentPath using the BREAK_FIX_GUIDE.md');
@@ -609,9 +632,10 @@
           return null;
       }
 
-      const content = closeUnclosedFencedCodeBlocks(navFiber.memoizedProps.content);
+      const content = segments.join('\n\n');
       return `### ${config.thoughtsHeader}\n\n> ${content.split('\n').join('\n> ')}`;
   }
+
 
   /**
    * Extracts the final answer content from React fiber's memoizedProps
@@ -669,11 +693,8 @@
       const searchHint = extractSearchOrThinking(node);
       if (searchHint) output += `${searchHint}\n\n`;
 
-      const thinkingChainNode = node.querySelector(config.thinkingChainSelector);
-      if (thinkingChainNode) {
-          const thinkingChain = extractThinkingChain(thinkingChainNode, silent);
-          if (thinkingChain) output += `${thinkingChain}\n\n`;
-      }
+      const thinkingChain = extractThinkingChain(node, silent);
+      if (thinkingChain) output += `${thinkingChain}\n\n`;
 
       const finalAnswer = extractFinalAnswer(node, silent);
       if (finalAnswer) output += `${finalAnswer}\n\n`;
@@ -1078,23 +1099,44 @@
           const maxToCheck = Math.min(2, aiBlocks.length);
           for (let i = 0; i < maxToCheck; i++) {
               const ai = aiBlocks[i];
-              const thinkingNode = ai.querySelector(config.thinkingChainSelector);
-              const thinkingNodesCount = ai.querySelectorAll(config.thinkingChainSelector).length;
-              const markdownEl = thinkingNode ? thinkingNode.querySelector('div.ds-markdown') : null;
-              const baseEl = markdownEl || thinkingNode || ai;
+              const thinkingNodes = ai.querySelectorAll(config.thinkingChainSelector);
+              const thinkingNodesCount = thinkingNodes.length;
+              let markdownBlockCount = 0;
               let ok = false;
               let preview = null;
-              const navFiber = navigateFiberPathFromElement(baseEl, config.thinkingContentPath);
-              if (navFiber && navFiber.memoizedProps && typeof navFiber.memoizedProps.content === 'string') {
-                  ok = true;
-                  preview = navFiber.memoizedProps.content.slice(0, 80);
+              let segments = 0;
+              let totalChars = 0;
+              const noteSegment = (text) => {
+                  segments++;
+                  totalChars += text.length;
+                  if (!preview) preview = text.slice(0, 80);
+              };
+              for (const thinkingNode of thinkingNodes) {
+                  let perContainer = 0;
+                  for (const el of thinkingNode.querySelectorAll('div.ds-markdown')) {
+                      markdownBlockCount++;
+                      const segmentFiber = navigateFiberPathFromElement(el, config.thinkingContentPath);
+                      const segmentContent = segmentFiber && segmentFiber.memoizedProps && segmentFiber.memoizedProps.content;
+                      if (typeof segmentContent !== 'string' || !segmentContent.trim()) continue;
+                      perContainer++;
+                      noteSegment(segmentContent);
+                  }
+                  // Same per-container fallback the exporter uses
+                  if (!perContainer) {
+                      const fallbackFiber = navigateFiberPathFromElement(thinkingNode, config.thinkingContentPath);
+                      const fallbackContent = fallbackFiber && fallbackFiber.memoizedProps && fallbackFiber.memoizedProps.content;
+                      if (typeof fallbackContent === 'string' && fallbackContent.trim()) noteSegment(fallbackContent);
+                  }
               }
+              ok = segments > 0;
               lines.push(
                   [
                       `AI[${i}]`,
                       `thinkingChainSelector=${config.thinkingChainSelector}`,
-                      `thinkingNodeFound=${!!thinkingNode}`,
                       `thinkingNodesInAI=${thinkingNodesCount}`,
+                      `thinkingMarkdownBlocks=${markdownBlockCount}`,
+                      `thinkingSegments=${segments}`,
+                      `thinkingChars=${totalChars}`,
                       `memoizedProps.content@pathFound=${ok}`,
                       preview ? `contentPreview="${preview.replace(/\\n/g, ' ').trim()}"` : '',
                   ]
