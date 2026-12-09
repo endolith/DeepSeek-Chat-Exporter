@@ -605,7 +605,7 @@
           const segmentFiber = navigateFiberPathFromElement(el, config.thinkingContentPath);
           const segmentContent = segmentFiber && segmentFiber.memoizedProps && segmentFiber.memoizedProps.content;
           if (typeof segmentContent === 'string' && segmentContent.trim()) {
-              segments.push(closeUnclosedFencedCodeBlocks(segmentContent).trim());
+              segments.push(closeUnclosedFencedCodeBlocks(segmentContent));
           }
       }
 
@@ -621,7 +621,7 @@
               }
               return null;
           }
-          segments.push(closeUnclosedFencedCodeBlocks(content).trim());
+          segments.push(closeUnclosedFencedCodeBlocks(content));
       }
 
       const content = segments.join('\n\n');
@@ -1100,25 +1100,24 @@
               let preview = null;
               let segments = 0;
               let totalChars = 0;
-              if (markdownEls.length) {
-                  for (const el of markdownEls) {
-                      const segmentFiber = navigateFiberPathFromElement(el, config.thinkingContentPath);
-                      const segmentContent = segmentFiber && segmentFiber.memoizedProps && segmentFiber.memoizedProps.content;
-                      if (typeof segmentContent !== 'string' || !segmentContent.trim()) continue;
-                      segments++;
-                      totalChars += segmentContent.length;
-                      if (!preview) preview = segmentContent.slice(0, 80);
-                  }
-                  ok = segments > 0;
-              } else {
+              for (const el of markdownEls) {
+                  const segmentFiber = navigateFiberPathFromElement(el, config.thinkingContentPath);
+                  const segmentContent = segmentFiber && segmentFiber.memoizedProps && segmentFiber.memoizedProps.content;
+                  if (typeof segmentContent !== 'string' || !segmentContent.trim()) continue;
+                  segments++;
+                  totalChars += segmentContent.length;
+                  if (!preview) preview = segmentContent.slice(0, 80);
+              }
+              if (!segments) {
+                  // Same fallback as the exporter: container-level lookup when no block yields content
                   const navFiber = navigateFiberPathFromElement(thinkingNode || ai, config.thinkingContentPath);
-                  if (navFiber && navFiber.memoizedProps && typeof navFiber.memoizedProps.content === 'string') {
-                      ok = true;
+                  if (navFiber && navFiber.memoizedProps && typeof navFiber.memoizedProps.content === 'string' && navFiber.memoizedProps.content.trim()) {
                       segments = 1;
                       totalChars = navFiber.memoizedProps.content.length;
                       preview = navFiber.memoizedProps.content.slice(0, 80);
                   }
               }
+              ok = segments > 0;
               lines.push(
                   [
                       `AI[${i}]`,
